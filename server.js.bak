@@ -1,0 +1,907 @@
+const express = require('express');
+const cors = require('cors');
+const session = require('express-session');
+require('dotenv').config();
+
+const pool = require('./db');
+const matchmaker = require('./matchmaker');
+const rcon = require('./rcon');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+const API_URL = process.env.API_URL || 'http://localhost:3000';
+
+// Sciezka do csgo_gc inventory JSON
+const CSGO_GC_INVENTORY_DIR = 'D:\\Programy\\Steam\\steamapps\\common\\csgo legacy\\csgo_gc\\inventory';
+const CSGO_GC_REWARDS_DIR = 'D:\\Programy\\Steam\\steamapps\\common\\csgo legacy\\csgo_gc\\rewards';
+
+const RARITY_NAMES = ['common', 'uncommon', 'rare', 'mythical', 'legendary', 'ancient', 'unusual'];
+
+// ==================== MIDDLEWARE ====================
+app.use(cors());
+app.use(express.json());
+app.use(express.static('public'));
+
+// ==================== HEALTH ====================
+app.get('/', async (req, res) => {
+    try {
+        const result = await pool.query('SELECT NOW() as now');
+        res.json({ status: 'ok', message: 'Project Clutch API', db_time: result.rows[0].now });
+    } catch (err) {
+        res.status(500).json({ status: 'error', message: err.message });
+    }
+});
+
+app.get('/health', (req, res) => {
+    res.json({ status: 'healthy', timestamp: new Date().toISOString() });
+});
+
+// ==================== PLAYERS ====================
+app.post('/api/players/register', async (req, res) => {
+    const { steamId, nickname, avatarUrl } = req.body;
+    if (!steamId || !nickname) return res.status(400).json({ error: 'steamId and nickname required' });
+
+    try {
+        const existing = await pool.query('SELECT * FROM players WHERE steam_id = $1', [steamId]);
+
+        if (existing.rows.length > 0) {
+            await pool.query(
+                'UPDATE players SET last_seen_at = NOW(), nickname = $2, avatar_url = COALESCE($3, avatar_url) WHERE steam_id = $1',
+                [steamId, nickname, avatarUrl || null]
+            );
+            const updated = await pool.query('SELECT * FROM players WHERE steam_id = $1', [steamId]);
+            return res.json({ status: 'existing', player: updated.rows[0] });
+        }
+
+        const result = await pool.query(
+            `INSERT INTO players (steam_id, nickname, avatar_url, elo, cp)
+             VALUES ($1, $2, $3, 1000, 0) RETURNING *`,
+            [steamId, nickname, avatarUrl || null]
+        );
+        res.json({ status: 'created', player: result.rows[0] });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.get('/api/players/:steamId', async (req, res) => {
+    try {
+        const result = await pool.query('SELECT * FROM players WHERE steam_id = $1', [req.params.steamId]);
+        if (result.rows.length === 0) return res.status(404).json({ error: 'Player not found' });
+        res.json(result.rows[0]);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.get('/api/leaderboard', async (req, res) => {
+    const limit = Math.min(parseInt(req.query.limit) || 100, 500);
+    try {
+        const result = await pool.query(
+            `SELECT id, steam_id, nickname, elo, cp, wins, losses, matches_played
+             FROM players WHERE is_banned = FALSE
+             ORDER BY elo DESC LIMIT $1`,
+            [limit]
+        );
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ==================== QUEUE ====================
+app.post('/api/queue/join', async (req, res) => {
+    const { steamId, mode = '5v5', region = 'eu' } = req.body;
+    if (!steamId) return res.status(400).json({ error: 'steamId required' });
+
+    try {
+        const player = await pool.query('SELECT id, is_banned FROM players WHERE steam_id = $1', [steamId]);
+        if (player.rows.length === 0) return res.status(404).json({ error: 'Player not found' });
+        if (player.rows[0].is_banned) return res.status(403).json({ error: 'Player banned' });
+
+        await pool.query(
+            `INSERT INTO queue (player_id, mode, region) VALUES ($1, $2, $3)
+             ON CONFLICT (player_id, mode) DO NOTHING`,
+            [player.rows[0].id, mode, region]
+        );
+
+        const count = await pool.query(
+            'SELECT COUNT(*) as count FROM queue WHERE mode = $1 AND region = $2',
+            [mode, region]
+        );
+
+        res.json({ status: 'joined', mode, region, players_in_queue: parseInt(count.rows[0].count) });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/queue/leave', async (req, res) => {
+    const { steamId, mode = '5v5' } = req.body;
+    if (!steamId) return res.status(400).json({ error: 'steamId required' });
+
+    try {
+        const player = await pool.query('SELECT id FROM players WHERE steam_id = $1', [steamId]);
+        if (player.rows.length === 0) return res.status(404).json({ error: 'Player not found' });
+
+        await pool.query('DELETE FROM queue WHERE player_id = $1 AND mode = $2', [player.rows[0].id, mode]);
+        res.json({ status: 'left' });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.get('/api/queue/status', async (req, res) => {
+    const { mode = '5v5', region = 'eu' } = req.query;
+    try {
+        const count = await pool.query(
+            'SELECT COUNT(*) as count FROM queue WHERE mode = $1 AND region = $2',
+            [mode, region]
+        );
+        res.json({ mode, region, players_in_queue: parseInt(count.rows[0].count) });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ==================== MATCHES ====================
+app.get('/api/matches/recent', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT m.*,
+                    (SELECT COUNT(*) FROM match_players WHERE match_id = m.id) as player_count
+             FROM matches m ORDER BY m.created_at DESC LIMIT 20`
+        );
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.get('/api/matches/:id', async (req, res) => {
+    try {
+        const matchResult = await pool.query('SELECT * FROM matches WHERE id = $1', [req.params.id]);
+        if (matchResult.rows.length === 0) return res.status(404).json({ error: 'Match not found' });
+
+        const playersResult = await pool.query(
+            `SELECT mp.id, mp.match_id, mp.player_id, mp.team,
+                    mp.score, mp.kills, mp.deaths, mp.assists,
+                    mp.elo_before, mp.elo_after,
+                    p.nickname, p.steam_id, p.elo
+             FROM match_players mp
+             JOIN players p ON p.id = mp.player_id
+             WHERE mp.match_id = $1
+             ORDER BY mp.team, p.elo DESC`,
+            [req.params.id]
+        );
+
+        const match = matchResult.rows[0];
+        match.teams = {
+            ct: playersResult.rows.filter(p => p.team === 'ct'),
+            t: playersResult.rows.filter(p => p.team === 't'),
+        };
+
+        res.json(match);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.get('/api/players/:steamId/current-match', async (req, res) => {
+    try {
+        const player = await pool.query('SELECT id FROM players WHERE steam_id = $1', [req.params.steamId]);
+        if (player.rows.length === 0) return res.status(404).json({ error: 'Player not found' });
+
+        const result = await pool.query(
+            `SELECT m.*, mp.team, s.ip as server_ip, s.port as server_port
+             FROM match_players mp
+             JOIN matches m ON m.id = mp.match_id
+             LEFT JOIN servers s ON s.id = m.server_id
+             WHERE mp.player_id = $1 AND m.status IN ('waiting', 'live')
+             ORDER BY m.created_at DESC LIMIT 1`,
+            [player.rows[0].id]
+        );
+
+        if (result.rows.length === 0) return res.json({ in_match: false });
+
+        const m = result.rows[0];
+        res.json({
+            in_match: true,
+            match_id: m.id,
+            mode: m.mode,
+            status: m.status,
+            map_name: m.map_name,
+            team: m.team,
+            server_ip: m.server_ip,
+            server_port: m.server_port,
+            connect_string: m.server_ip ? `${m.server_ip}:${m.server_port}` : null,
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/matches/:id/finish', async (req, res) => {
+    const { winner } = req.body;
+    if (!winner || !['ct', 't', 'draw'].includes(winner)) {
+        return res.status(400).json({ error: 'winner must be ct, t or draw' });
+    }
+
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+
+        const matchResult = await client.query('SELECT * FROM matches WHERE id = $1 FOR UPDATE', [req.params.id]);
+        if (matchResult.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ error: 'Match not found' });
+        }
+
+        const match = matchResult.rows[0];
+        if (match.status === 'finished') {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ error: 'Match already finished' });
+        }
+
+        const playersResult = await client.query(
+            `SELECT mp.*, p.elo, p.id as pid
+             FROM match_players mp
+             JOIN players p ON p.id = mp.player_id
+             WHERE mp.match_id = $1`,
+            [req.params.id]
+        );
+
+        const players = playersResult.rows;
+        const teamCT = players.filter(p => p.team === 'ct');
+        const teamT = players.filter(p => p.team === 't');
+
+        const avgCT = teamCT.length > 0 ? teamCT.reduce((s, p) => s + p.elo, 0) / teamCT.length : 1000;
+        const avgT = teamT.length > 0 ? teamT.reduce((s, p) => s + p.elo, 0) / teamT.length : 1000;
+
+        const K = 32;
+
+        for (const player of players) {
+            const isCT = player.team === 'ct';
+            const myAvg = isCT ? avgCT : avgT;
+            const oppAvg = isCT ? avgT : avgCT;
+
+            let actual = 0.5;
+            if (winner === 'ct' && isCT) actual = 1;
+            else if (winner === 't' && !isCT) actual = 1;
+            else if (winner !== 'draw') actual = 0;
+
+            const expected = 1 / (1 + Math.pow(10, (oppAvg - myAvg) / 400));
+            const delta = Math.round(K * (actual - expected));
+            const newElo = Math.max(100, player.elo + delta);
+
+            let won = 0, lost = 0;
+            if (winner === 'draw') { /* no change */ }
+            else if (actual === 1) won = 1;
+            else lost = 1;
+
+            const cpEarned = 10 + (won === 1 ? 15 : 0);
+
+            await client.query(
+                `UPDATE players
+                 SET elo = $1, wins = wins + $2, losses = losses + $3,
+                     matches_played = matches_played + 1,
+                     cp = cp + $4, total_cp_earned = total_cp_earned + $4
+                 WHERE id = $5`,
+                [newElo, won, lost, cpEarned, player.pid]
+            );
+
+            await client.query(`UPDATE match_players SET elo_after = $1 WHERE id = $2`, [newElo, player.id]);
+            await client.query(
+                `INSERT INTO cp_transactions (player_id, amount, reason) VALUES ($1, $2, $3)`,
+                [player.pid, cpEarned, `Match #${match.id} ${won ? 'win' : 'loss'}`]
+            );
+        }
+
+        await client.query(
+            `UPDATE matches SET status = 'finished', winner_team = $1, ended_at = NOW() WHERE id = $2`,
+            [winner, req.params.id]
+        );
+
+        if (match.server_id) {
+            await client.query(`UPDATE servers SET status = 'idle', current_match_id = NULL WHERE id = $1`, [match.server_id]);
+        }
+
+        await client.query('COMMIT');
+        res.json({ status: 'finished', winner, matchId: parseInt(req.params.id) });
+    } catch (err) {
+        await client.query('ROLLBACK');
+        res.status(500).json({ error: err.message });
+    } finally {
+        client.release();
+    }
+});
+
+// ==================== SERVERS ====================
+app.post('/api/servers/register', async (req, res) => {
+    const { name, ip, port, region, rconPassword } = req.body;
+    if (!name || !ip || !port || !rconPassword) {
+        return res.status(400).json({ error: 'name, ip, port, rconPassword required' });
+    }
+
+    try {
+        const existing = await pool.query('SELECT id FROM servers WHERE ip = $1 AND port = $2', [ip, port]);
+
+        if (existing.rows.length > 0) {
+            await pool.query(
+                `UPDATE servers SET name = $1, region = $2, rcon_password = $3,
+                     status = 'idle', last_heartbeat = NOW() WHERE id = $4`,
+                [name, region || 'eu', rconPassword, existing.rows[0].id]
+            );
+            return res.json({ status: 'updated', serverId: existing.rows[0].id });
+        }
+
+        const result = await pool.query(
+            `INSERT INTO servers (name, ip, port, region, rcon_password, status, last_heartbeat)
+             VALUES ($1, $2, $3, $4, $5, 'idle', NOW()) RETURNING id`,
+            [name, ip, port, region || 'eu', rconPassword]
+        );
+
+        res.json({ status: 'created', serverId: result.rows[0].id });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.get('/api/servers', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT id, name, ip, port, region, status, current_match_id, last_heartbeat
+             FROM servers ORDER BY id`
+        );
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/servers/:id/test', async (req, res) => {
+    try {
+        const server = await pool.query('SELECT * FROM servers WHERE id = $1', [req.params.id]);
+        if (server.rows.length === 0) return res.status(404).json({ error: 'Server not found' });
+
+        const response = await rcon.sendRconCommand(server.rows[0], 'status');
+        res.json({ status: response ? 'ok' : 'failed', response });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/matches/:id/start', async (req, res) => {
+    const { mapName = 'de_dust2' } = req.body;
+
+    try {
+        const match = await pool.query('SELECT * FROM matches WHERE id = $1', [req.params.id]);
+        if (match.rows.length === 0) return res.status(404).json({ error: 'Match not found' });
+        if (!match.rows[0].server_id) return res.status(400).json({ error: 'Match has no server' });
+
+        const server = await pool.query('SELECT * FROM servers WHERE id = $1', [match.rows[0].server_id]);
+        const ok = await rcon.setupMatchOnServer(server.rows[0], match.rows[0], mapName);
+
+        if (ok) {
+            await pool.query(
+                `UPDATE matches SET status = 'live', started_at = NOW(), map_name = $1 WHERE id = $2`,
+                [mapName, req.params.id]
+            );
+        }
+
+        res.json({ status: ok ? 'started' : 'failed' });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ==================== STORE ====================
+app.get('/api/store', async (req, res) => {
+    try {
+        const result = await pool.query(
+            'SELECT * FROM store_items WHERE is_active = TRUE ORDER BY display_order, id'
+        );
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+// ═══════════════════════════════════════════════════════════
+// SKINS — lista, szczegóły, loot ze skrzynek
+// ═══════════════════════════════════════════════════════════
+
+// GET /api/skins
+// Filtry: ?category=rifle&rarity=Covert&weapon=AK-47&search=ak&limit=50&offset=0&sort=name
+app.get('/api/skins', async (req, res) => {
+    try {
+        const limit = Math.min(parseInt(req.query.limit) || 50, 200);
+        const offset = Math.max(parseInt(req.query.offset) || 0, 0);
+        const { category, rarity, weapon, search, sort = 'name' } = req.query;
+
+        const where = [];
+        const params = [];
+
+        if (category) {
+            params.push(category);
+            where.push(`category = $${params.length}`);
+        }
+        if (rarity) {
+            params.push(rarity);
+            where.push(`rarity = $${params.length}`);
+        }
+        if (weapon) {
+            params.push(weapon);
+            where.push(`weapon = $${params.length}`);
+        }
+        if (search) {
+            params.push(`%${search}%`);
+            where.push(`name ILIKE $${params.length}`);
+        }
+
+        const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+
+        // Whitelist sortowania (bezpieczeństwo — nie wstrzykujemy SQL)
+        const allowedSorts = {
+            name: 'name ASC',
+            'name_desc': 'name DESC',
+            rarity: `CASE rarity
+                WHEN 'Consumer' THEN 1
+                WHEN 'Industrial' THEN 2
+                WHEN 'Mil-Spec' THEN 3
+                WHEN 'Restricted' THEN 4
+                WHEN 'Classified' THEN 5
+                WHEN 'Covert' THEN 6
+                WHEN 'Extraordinary' THEN 7
+                ELSE 99 END ASC, name ASC`,
+            'rarity_desc': `CASE rarity
+                WHEN 'Extraordinary' THEN 1
+                WHEN 'Covert' THEN 2
+                WHEN 'Classified' THEN 3
+                WHEN 'Restricted' THEN 4
+                WHEN 'Mil-Spec' THEN 5
+                WHEN 'Industrial' THEN 6
+                WHEN 'Consumer' THEN 7
+                ELSE 99 END ASC, name ASC`,
+            id: 'id ASC',
+            'id_desc': 'id DESC'
+        };
+        const orderSql = allowedSorts[sort] || allowedSorts.name;
+
+        // Total (bez limit/offset)
+        const totalResult = await pool.query(
+            `SELECT COUNT(*)::int AS total FROM skins ${whereSql}`,
+            params
+        );
+
+        // Strona
+        params.push(limit, offset);
+                const result = await pool.query(
+            `SELECT id, name, description, rarity, paint_kit, weapon, weapon_id, category,
+                    image_url, min_float, max_float
+             FROM skins
+             ${whereSql}
+             ORDER BY ${orderSql}
+             LIMIT $${params.length - 1} OFFSET $${params.length}`,
+            params
+        );
+
+        res.json({
+            total: totalResult.rows[0].total,
+            limit,
+            offset,
+            items: result.rows
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// GET /api/skins/meta — lista dostępnych kategorii, rarity, broni (do filtrów UI)
+app.get('/api/skins/meta', async (req, res) => {
+    try {
+        const categories = await pool.query(
+            `SELECT category, COUNT(*)::int AS count
+             FROM skins WHERE category IS NOT NULL
+             GROUP BY category ORDER BY category`
+        );
+        const rarities = await pool.query(
+            `SELECT rarity, COUNT(*)::int AS count
+             FROM skins WHERE rarity IS NOT NULL
+             GROUP BY rarity
+             ORDER BY CASE rarity
+                WHEN 'Consumer' THEN 1
+                WHEN 'Industrial' THEN 2
+                WHEN 'Mil-Spec' THEN 3
+                WHEN 'Restricted' THEN 4
+                WHEN 'Classified' THEN 5
+                WHEN 'Covert' THEN 6
+                WHEN 'Extraordinary' THEN 7
+                ELSE 99 END`
+        );
+        const weapons = await pool.query(
+            `SELECT weapon, COUNT(*)::int AS count
+             FROM skins WHERE weapon IS NOT NULL
+             GROUP BY weapon ORDER BY weapon`
+        );
+
+        res.json({
+            categories: categories.rows,
+            rarities: rarities.rows,
+            weapons: weapons.rows
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// GET /api/skins/:id — pojedynczy skin
+app.get('/api/skins/:id', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id);
+        if (!id) return res.status(400).json({ error: 'Invalid id' });
+
+        const result = await pool.query('SELECT * FROM skins WHERE id = $1', [id]);
+        if (result.rows.length === 0) {
+            return res.status(404).json({ error: 'Skin not found' });
+        }
+        res.json(result.rows[0]);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// GET /api/cases/:def_index/loot — skiny wypadające z danej skrzynki
+// Zwraca też podział po rarity (do animacji ruletki)
+app.get('/api/cases/:def_index/loot', async (req, res) => {
+    try {
+        const defIndex = parseInt(req.params.def_index);
+        if (!defIndex) return res.status(400).json({ error: 'Invalid def_index' });
+
+        const crate = await pool.query(
+            'SELECT id, def_index, name, image_url, price_cp FROM store_items WHERE def_index = $1',
+            [defIndex]
+        );
+        if (crate.rows.length === 0) {
+            return res.status(404).json({ error: 'Case not found' });
+        }
+
+        const loot = await pool.query(
+            `SELECT s.id, s.name, s.rarity, s.weapon, s.category, s.image_url,
+                    s.min_float, s.max_float, cl.rarity AS loot_rarity
+             FROM case_loot cl
+             JOIN skins s ON s.id = cl.skin_id
+             WHERE cl.case_def_index = $1
+             ORDER BY CASE s.rarity
+                WHEN 'Consumer' THEN 1
+                WHEN 'Industrial' THEN 2
+                WHEN 'Mil-Spec' THEN 3
+                WHEN 'Restricted' THEN 4
+                WHEN 'Classified' THEN 5
+                WHEN 'Covert' THEN 6
+                WHEN 'Extraordinary' THEN 7
+                ELSE 99 END, s.name`,
+            [defIndex]
+        );
+
+        // Grupowanie po rarity (do wizualizacji)
+        const byRarity = {};
+        for (const item of loot.rows) {
+            const r = item.loot_rarity || 'Unknown';
+            if (!byRarity[r]) byRarity[r] = [];
+            byRarity[r].push(item);
+        }
+
+        res.json({
+            case: crate.rows[0],
+            total: loot.rows.length,
+            by_rarity: byRarity,
+            items: loot.rows
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+app.post('/api/store/buy', async (req, res) => {
+    const { steamId, itemId } = req.body;
+    if (!steamId || !itemId) return res.status(400).json({ error: 'steamId and itemId required' });
+
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+
+        const player = await client.query(
+            'SELECT id, cp FROM players WHERE steam_id = $1 FOR UPDATE',
+            [steamId]
+        );
+        if (player.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ error: 'Player not found' });
+        }
+
+        const item = await client.query(
+            'SELECT * FROM store_items WHERE id = $1 AND is_active = TRUE',
+            [itemId]
+        );
+        if (item.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ error: 'Item not found' });
+        }
+
+        const p = player.rows[0];
+        const it = item.rows[0];
+
+        if (p.cp < it.price_cp) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({
+                error: `Not enough CP. Need ${it.price_cp}, have ${p.cp}`
+            });
+        }
+
+        const newCp = p.cp - it.price_cp;
+
+        await client.query('UPDATE players SET cp = $1 WHERE id = $2', [newCp, p.id]);
+        await client.query(
+            'INSERT INTO cp_transactions (player_id, amount, reason) VALUES ($1, $2, $3)',
+            [p.id, -it.price_cp, `Store purchase: ${it.name}`]
+        );
+
+        await client.query('COMMIT');
+
+        // Zapisz reward file dla csgo_gc
+        try {
+            const fs = require('fs');
+            const path = require('path');
+
+            if (!fs.existsSync(CSGO_GC_REWARDS_DIR)) {
+                fs.mkdirSync(CSGO_GC_REWARDS_DIR, { recursive: true });
+            }
+
+            const rewardFile = path.join(CSGO_GC_REWARDS_DIR, `${steamId}.json`);
+            let rewards = [];
+
+            if (fs.existsSync(rewardFile)) {
+                try { rewards = JSON.parse(fs.readFileSync(rewardFile, 'utf8')); } catch (e) { rewards = []; }
+            }
+
+            rewards.push({
+                type: 'case',
+                value: it.def_index,
+                itemName: it.name,
+            });
+
+            fs.writeFileSync(rewardFile, JSON.stringify(rewards, null, 2));
+            console.log(`[STORE] Reward file written for ${steamId}: case ${it.def_index}`);
+        } catch (e) {
+            console.error('[STORE] Reward file error:', e.message);
+        }
+
+        res.json({
+            status: 'purchased',
+            item: { id: it.id, name: it.name, def_index: it.def_index },
+            spent: it.price_cp,
+            new_balance: newCp,
+        });
+    } catch (err) {
+        await client.query('ROLLBACK');
+        res.status(500).json({ error: err.message });
+    } finally {
+        client.release();
+    }
+});
+
+// Admin: give CP
+app.post('/api/admin/give-cp', async (req, res) => {
+    const { steamId, amount } = req.body;
+    if (!steamId || !amount) return res.status(400).json({ error: 'steamId and amount required' });
+
+    try {
+        const player = await pool.query('SELECT id FROM players WHERE steam_id = $1', [steamId]);
+        if (player.rows.length === 0) return res.status(404).json({ error: 'Player not found' });
+
+        await pool.query(
+            'UPDATE players SET cp = cp + $1, total_cp_earned = total_cp_earned + $1 WHERE id = $2',
+            [amount, player.rows[0].id]
+        );
+        await pool.query(
+            'INSERT INTO cp_transactions (player_id, amount, reason) VALUES ($1, $2, $3)',
+            [player.rows[0].id, amount, 'Admin grant']
+        );
+
+        const updated = await pool.query('SELECT cp FROM players WHERE id = $1', [player.rows[0].id]);
+        res.json({ status: 'ok', cp: updated.rows[0].cp });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ==================== INVENTORY ====================
+// Czyta plik JSON generowany przez csgo_gc
+app.get('/api/players/:steamId/inventory', async (req, res) => {
+    const { steamId } = req.params;
+    const fs = require('fs');
+    const path = require('path');
+    const jsonPath = path.join(CSGO_GC_INVENTORY_DIR, `${steamId}.json`);
+
+    if (!fs.existsSync(jsonPath)) {
+        return res.json([]);
+    }
+
+    try {
+        const raw = fs.readFileSync(jsonPath, 'utf8');
+        const data = JSON.parse(raw);
+
+        // Mapa rarity z csgo_gc (string) → standard CS:GO
+        const rarityFallback = (r) => {
+            if (typeof r === 'string') {
+                const map = {
+                    'common':    'Consumer',
+                    'uncommon':  'Industrial',
+                    'rare':      'Mil-Spec',
+                    'mythical':  'Restricted',
+                    'legendary': 'Classified',
+                    'ancient':   'Covert',
+                    'unusual':   'Extraordinary',
+                };
+                return map[r.toLowerCase()] || 'Consumer';
+            }
+            return 'Consumer';
+        };
+
+        const enriched = [];
+
+        for (const item of data) {
+            let name = `Item #${item.def_index}`;
+            let imageUrl = null;
+            let rarity = rarityFallback(item.rarity);
+            let category = null;
+            let weapon = null;
+
+            // 1) PRIORYTET: mapowanie (weapon_id, paint_kit) → tabela skins
+            if (item.paint_kit > 0) {
+                const skinRow = await pool.query(
+                    `SELECT name, image_url, rarity, category, weapon
+                     FROM skins
+                     WHERE weapon_id = $1 AND paint_kit = $2
+                     LIMIT 1`,
+                    [item.def_index, item.paint_kit]
+                );
+
+                if (skinRow.rows.length > 0) {
+                    const s = skinRow.rows[0];
+                    name = s.name;
+                    imageUrl = s.image_url;
+                    rarity = s.rarity || rarity;
+                    category = s.category;
+                    weapon = s.weapon;
+                }
+            }
+
+            // 2) FALLBACK: skrzynki (def_index w store_items)
+            if (imageUrl === null) {
+                const storeItem = await pool.query(
+                    'SELECT name, image_url FROM store_items WHERE def_index = $1 LIMIT 1',
+                    [item.def_index]
+                );
+
+                if (storeItem.rows.length > 0) {
+                    name = storeItem.rows[0].name;
+                    imageUrl = storeItem.rows[0].image_url;
+                    category = 'case';
+                }
+            }
+
+            enriched.push({
+                def_index: item.def_index,
+                paint_kit: item.paint_kit,
+                item_id: item.item_id,
+                name: name,
+                image_url: imageUrl,
+                rarity: rarity,
+                category: category,
+                weapon: weapon,
+                quality: item.quality,
+                float_value: item.float_value,
+                pattern_seed: item.pattern_seed,
+                stat_trak: item.kill_eater > 0,
+                stat_trak_value: item.kill_eater,
+                custom_name: item.custom_name || '',
+                equipped: item.equipped,
+                source: 'csgo_gc',
+            });
+        }
+
+        res.json(enriched);
+    } catch (e) {
+        console.error('[INVENTORY] Parse error:', e.message);
+        res.status(500).json({ error: e.message });
+    }
+});
+// Dodaj przedmiot do inventory
+app.post('/api/players/:steamId/inventory/add', async (req, res) => {
+    const { def_index, name, image_url, rarity, quality, float_value, pattern_seed, stat_trak, source } = req.body;
+    if (!def_index || !name) return res.status(400).json({ error: 'def_index and name required' });
+
+    try {
+        const player = await pool.query('SELECT id FROM players WHERE steam_id = $1', [req.params.steamId]);
+        if (player.rows.length === 0) return res.status(404).json({ error: 'Player not found' });
+
+        const result = await pool.query(
+            `INSERT INTO player_inventory
+             (player_id, def_index, name, image_url, rarity, quality, float_value, pattern_seed, stat_trak, source)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             RETURNING *`,
+            [
+                player.rows[0].id,
+                def_index,
+                name,
+                image_url || null,
+                rarity || 'common',
+                quality || 'normal',
+                float_value || 0.0,
+                pattern_seed || 0,
+                stat_trak || false,
+                source || 'unknown'
+            ]
+        );
+
+        res.json({ status: 'added', item: result.rows[0] });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ==================== TEST ENDPOINTS ====================
+app.post('/api/test/seed', async (req, res) => {
+    const { count = 20, mode = '5v5', region = 'eu' } = req.body;
+
+    try {
+        const created = [];
+
+        for (let i = 0; i < count; i++) {
+            const steamId = (76561190000000000n + BigInt(i)).toString();
+            const elo = 800 + Math.floor(Math.random() * 600);
+            const nicknames = ['Szybki', 'Wilk', 'Cień', 'Błysk', 'Grom', 'Furia',
+                'Duch', 'Orzeł', 'Tygrys', 'Wicher', 'Piorun', 'Sokół',
+                'Rekin', 'Niedźwiedź', 'Smok', 'Rysiek', 'Zenek', 'Mietek',
+                'Kamil', 'Bartek'];
+            const nickname = `${nicknames[i % nicknames.length]}_${i}`;
+
+            const result = await pool.query(
+                `INSERT INTO players (steam_id, nickname, elo)
+                 VALUES ($1, $2, $3)
+                 ON CONFLICT (steam_id) DO UPDATE SET nickname = EXCLUDED.nickname
+                 RETURNING id, steam_id, nickname, elo`,
+                [steamId, nickname, elo]
+            );
+
+            const player = result.rows[0];
+
+            await pool.query(
+                `INSERT INTO queue (player_id, mode, region)
+                 VALUES ($1, $2, $3) ON CONFLICT (player_id, mode) DO NOTHING`,
+                [player.id, mode, region]
+            );
+
+            created.push(player);
+        }
+
+        res.json({ status: 'seeded', count: created.length, mode, region, players: created });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/test/clear', async (req, res) => {
+    try {
+        await pool.query('TRUNCATE match_players, matches, queue, players, servers, cp_transactions, player_inventory RESTART IDENTITY CASCADE');
+        res.json({ status: 'cleared' });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ==================== LISTEN ====================
+app.listen(PORT, () => {
+    console.log(`[CLUTCH] Project Clutch API on http://localhost:${PORT}`);
+    matchmaker.start();
+});

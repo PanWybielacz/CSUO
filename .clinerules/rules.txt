@@ -1,0 +1,19 @@
+# Project Danger Zone - Workspace Rules
+
+## Kontekst projektu
+Pracujemy nad "Project Danger Zone" – własnym modem do CS:GO Legacy 2023 (AppID 4465480).
+Główny nacisk kładziemy na tryb Danger Zone (DZ), customowe skrzynki, upgrader i integrację z backendem.
+
+## Stack technologiczny
+- **SourceMod 1.11** (SourcePawn) – pluginy serwerowe (np. danger_zone.sp)
+- **C++** (csgo_gc) – Game Coordinator
+- **Node.js + Express + PostgreSQL** – backend API (D:\supremacy)
+- **Panorama / JS / HTML** – UI w grze
+
+## Zasady pracy
+1. **Język:** Rozmawiamy po polsku, ale kod, komentarze i zmienne pisz po angielsku.
+2. **Całe pliki:** Zawsze podawaj całe pliki do podmiany (np. `danger_zone.sp`). Nie pisz "dodaj linijkę X".
+3. **Wcięcia:** Używaj **tabulatorów**, a nie spacji (standard w SourcePawn i C++).
+4. **Bezpieczeństwo:** Przed zmianą w plikach C++ lub `.sp` upewnij się, że kod się skompiluje. Nie usuwaj istniejącej logiki bez powodu.
+5. **Ścieżki:** Zawsze używaj pełnych ścieżek Windows (np. `D:\Programy\Steam\steamapps\common\csgo legacy\csgo\addons\sourcemod\scripting`).
+6. **Kompilacja:** Jeśli modyfikujesz plik `.sp`, przypomnij użytkownikowi o komendzie `spcomp.exe danger_zone.sp`.

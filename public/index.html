@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Project Clutch — Panel</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', Tahoma, sans-serif; background: #0a0e1a; color: #e0e6ed; min-height: 100vh; }
+        .header { background: linear-gradient(135deg, #1a2332 0%, #0f1620 100%); padding: 20px 40px; border-bottom: 2px solid #2a3a52; display: flex; justify-content: space-between; align-items: center; }
+        .logo { font-size: 28px; font-weight: bold; color: #00d9ff; letter-spacing: 2px; }
+        .logo span { color: #ff4d4d; }
+        .status { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+        .dot { width: 10px; height: 10px; border-radius: 50%; background: #00ff88; animation: pulse 2s infinite; }
+        .dot.offline { background: #ff4d4d; animation: none; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+        .container { max-width: 1400px; margin: 0 auto; padding: 30px 40px; }
+        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; margin-bottom: 30px; }
+        .card { background: #131b29; border: 1px solid #1f2d42; border-radius: 12px; padding: 20px; transition: transform 0.2s, border-color 0.2s; }
+        .card:hover { border-color: #2a3a52; transform: translateY(-2px); }
+        .card h3 { color: #00d9ff; font-size: 14px; text-transform: uppercase; letter-spacing: 1.5px; margin-bottom: 15px; font-weight: 600; }
+        .stat { font-size: 36px; font-weight: bold; color: #fff; margin-bottom: 5px; }
+        .stat-label { font-size: 12px; color: #6b7a91; text-transform: uppercase; }
+        .btn { background: linear-gradient(135deg, #00d9ff 0%, #0099cc 100%); color: #0a0e1a; border: none; padding: 12px 24px; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 14px; text-transform: uppercase; letter-spacing: 1px; transition: all 0.2s; margin: 5px 5px 5px 0; }
+        .btn:hover { transform: translateY(-2px); box-shadow: 0 8px 20px rgba(0, 217, 255, 0.3); }
+        .btn.danger { background: linear-gradient(135deg, #ff4d4d 0%, #cc0000 100%); color: #fff; }
+        .btn.success { background: linear-gradient(135deg, #00ff88 0%, #00aa55 100%); color: #0a0e1a; }
+        .btn.secondary { background: #1f2d42; color: #e0e6ed; }
+        .btn.warning { background: linear-gradient(135deg, #ffaa00 0%, #cc8800 100%); color: #0a0e1a; }
+        .btn.small { padding: 6px 12px; font-size: 12px; margin: 3px; }
+        .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+        .section { background: #131b29; border: 1px solid #1f2d42; border-radius: 12px; padding: 25px; margin-bottom: 20px; }
+        .section h2 { color: #fff; font-size: 20px; margin-bottom: 20px; padding-bottom: 10px; border-bottom: 1px solid #1f2d42; }
+        table { width: 100%; border-collapse: collapse; }
+        th { text-align: left; padding: 12px; color: #6b7a91; font-size: 12px; text-transform: uppercase; letter-spacing: 1px; border-bottom: 1px solid #1f2d42; }
+        td { padding: 12px; border-bottom: 1px solid #1a2332; font-size: 14px; }
+        tr:hover td { background: #1a2332; }
+        .rank { font-weight: bold; color: #00d9ff; }
+        .elo { font-weight: bold; color: #00ff88; }
+        .elo-negative { color: #ff4d4d; }
+        .log { background: #0a0e1a; border: 1px solid #1f2d42; border-radius: 6px; padding: 15px; font-family: 'Courier New', monospace; font-size: 12px; color: #00ff88; max-height: 200px; overflow-y: auto; margin-top: 15px; }
+        .log-line { margin-bottom: 3px; }
+        .log-error { color: #ff4d4d; }
+        .empty { text-align: center; padding: 30px; color: #4a5568; font-style: italic; }
+        .tabs { display: flex; gap: 5px; margin-bottom: 20px; border-bottom: 1px solid #1f2d42; flex-wrap: wrap; }
+        .tab { padding: 12px 24px; background: transparent; border: none; color: #6b7a91; cursor: pointer; font-size: 14px; font-weight: 600; border-bottom: 2px solid transparent; transition: all 0.2s; }
+        .tab.active { color: #00d9ff; border-bottom-color: #00d9ff; }
+        .tab:hover { color: #00d9ff; }
+        .tab-content { display: none; }
+        .tab-content.active { display: block; }
+        .match-card { background: #1a2332; border-left: 3px solid #00d9ff; padding: 15px; margin-bottom: 10px; border-radius: 6px; }
+        .match-card.finished { border-left-color: #4a5568; opacity: 0.7; }
+        .match-card.live { border-left-color: #00ff88; }
+        .match-header { display: flex; justify-content: space-between; margin-bottom: 10px; align-items: center; }
+        .match-id { font-weight: bold; color: #00d9ff; font-size: 16px; }
+        .match-info { color: #6b7a91; font-size: 13px; margin-bottom: 10px; }
+        .match-actions { margin-top: 10px; padding-top: 10px; border-top: 1px solid #1f2d42; }
+        .badge { padding: 3px 10px; border-radius: 12px; font-size: 11px; font-weight: bold; text-transform: uppercase; }
+        .badge.waiting { background: #333; color: #ffaa00; }
+        .badge.live { background: #00ff8822; color: #00ff88; }
+        .badge.finished { background: #6699ff22; color: #6699ff; }
+        .server-card { display: flex; justify-content: space-between; align-items: center; padding: 15px; background: #1a2332; border-radius: 6px; margin-bottom: 10px; }
+        .server-status { padding: 4px 12px; border-radius: 12px; font-size: 11px; font-weight: bold; text-transform: uppercase; }
+        .server-status.idle { background: #00ff8822; color: #00ff88; }
+        .server-status.in_use { background: #ffaa0022; color: #ffaa00; }
+        .server-status.offline { background: #ff4d4d22; color: #ff4d4d; }
+        .modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); z-index: 1000; align-items: center; justify-content: center; }
+        .modal.active { display: flex; }
+        .modal-content { background: #131b29; border: 1px solid #1f2d42; border-radius: 12px; padding: 30px; max-width: 800px; width: 90%; max-height: 80vh; overflow-y: auto; }
+        .modal-content h2 { color: #00d9ff; margin-bottom: 20px; }
+        .modal-close { float: right; background: transparent; color: #6b7a91; border: none; font-size: 24px; cursor: pointer; }
+        .modal-close:hover { color: #ff4d4d; }
+        .team-section { margin: 20px 0; }
+        .team-header { font-size: 18px; font-weight: bold; margin-bottom: 10px; }
+        .team-ct { color: #6699ff; }
+        .team-t { color: #ffaa00; }
+        .player-row { display: flex; justify-content: space-between; padding: 8px 12px; background: #0a0e1a; border-radius: 6px; margin-bottom: 5px; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div class="logo">PROJECT <span>CLUTCH</span></div>
+        <div class="status">
+            <div class="dot" id="statusDot"></div>
+            <span id="statusText">Checking...</span>
+        </div>
+    </div>
+
+    <div class="container">
+        <div class="grid">
+            <div class="card"><h3>Players</h3><div class="stat" id="statPlayers">0</div><div class="stat-label">in database</div></div>
+            <div class="card"><h3>In Queue</h3><div class="stat" id="statQueue">0</div><div class="stat-label">searching</div></div>
+            <div class="card"><h3>Active Matches</h3><div class="stat" id="statMatches">0</div><div class="stat-label">in progress</div></div>
+            <div class="card"><h3>Servers</h3><div class="stat" id="statServers">0</div><div class="stat-label">registered</div></div>
+        </div>
+
+        <div class="section">
+            <h2>⚡ Quick Actions</h2>
+            <button class="btn success" onclick="seedPlayers()">👥 Add 20 players</button>
+            <button class="btn secondary" onclick="refreshAll()">🔄 Refresh</button>
+            <button class="btn danger" onclick="clearAll()">🗑️ Clear database</button>
+            <div class="log" id="log">Ready...</div>
+        </div>
+
+        <div class="tabs">
+            <button class="tab active" onclick="switchTab('leaderboard')">🏆 Leaderboard</button>
+            <button class="tab" onclick="switchTab('matches')">🎮 Matches</button>
+            <button class="tab" onclick="switchTab('servers')">🖥️ Servers</button>
+        </div>
+
+        <div class="tab-content active" id="tab-leaderboard">
+            <div class="section">
+                <h2>🏆 Top Players</h2>
+                <table>
+                    <thead><tr><th>#</th><th>Nickname</th><th>ELO</th><th>W/L</th><th>Matches</th></tr></thead>
+                    <tbody id="leaderboardBody"><tr><td colspan="5" class="empty">No data</td></tr></tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="tab-content" id="tab-matches">
+            <div class="section">
+                <h2>🎮 Recent Matches</h2>
+                <div id="matchesList"><div class="empty">No matches</div></div>
+            </div>
+        </div>
+
+        <div class="tab-content" id="tab-servers">
+            <div class="section">
+                <h2>🖥️ Game Servers</h2>
+                <div id="serversList"><div class="empty">No servers</div></div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal" id="matchModal">
+        <div class="modal-content">
+            <button class="modal-close" onclick="closeMatchModal()">×</button>
+            <h2 id="modalTitle">Match Details</h2>
+            <div id="modalBody"></div>
+        </div>
+    </div>
+
+    <script>
+        const API = '';
+
+        function log(msg, isError = false) {
+            const logEl = document.getElementById('log');
+            const line = document.createElement('div');
+            line.className = 'log-line' + (isError ? ' log-error' : '');
+            line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+            logEl.appendChild(line);
+            logEl.scrollTop = logEl.scrollHeight;
+        }
+
+        async function api(path, method = 'GET', body = null) {
+            const opts = { method, headers: { 'Content-Type': 'application/json' } };
+            if (body) opts.body = JSON.stringify(body);
+            const res = await fetch(API + path, opts);
+            return await res.json();
+        }
+
+        async function checkHealth() {
+            try {
+                await api('/health');
+                document.getElementById('statusDot').classList.remove('offline');
+                document.getElementById('statusText').textContent = 'Online';
+            } catch (e) {
+                document.getElementById('statusDot').classList.add('offline');
+                document.getElementById('statusText').textContent = 'Offline';
+            }
+        }
+
+        async function refreshStats() {
+            try {
+                const queue = await api('/api/queue/status?mode=5v5&region=eu');
+                document.getElementById('statQueue').textContent = queue.players_in_queue || 0;
+                const matches = await api('/api/matches/recent');
+                const activeMatches = matches.filter(m => m.status === 'live' || m.status === 'waiting').length;
+                document.getElementById('statMatches').textContent = activeMatches;
+                const servers = await api('/api/servers');
+                document.getElementById('statServers').textContent = servers.length;
+                const leaderboard = await api('/api/leaderboard');
+                document.getElementById('statPlayers').textContent = leaderboard.length;
+            } catch (e) { console.error(e); }
+        }
+
+        async function refreshLeaderboard() {
+            try {
+                const data = await api('/api/leaderboard');
+                const tbody = document.getElementById('leaderboardBody');
+                if (data.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="5" class="empty">No players</td></tr>';
+                    return;
+                }
+                tbody.innerHTML = data.slice(0, 50).map((p, i) => `
+                    <tr>
+                        <td class="rank">#${i + 1}</td>
+                        <td><strong>${p.nickname}</strong></td>
+                        <td class="elo">${p.elo}</td>
+                        <td>${p.wins}/${p.losses}</td>
+                        <td>${p.matches_played}</td>
+                    </tr>
+                `).join('');
+            } catch (e) { console.error(e); }
+        }
+
+        async function refreshMatches() {
+            try {
+                const data = await api('/api/matches/recent');
+                const container = document.getElementById('matchesList');
+
+                if (data.length === 0) {
+                    container.innerHTML = '<div class="empty">No matches</div>';
+                    return;
+                }
+
+                container.innerHTML = data.map(m => {
+                    const isFinished = m.status === 'finished';
+                    const isLive = m.status === 'live';
+
+                    let actions = '';
+                    if (!isFinished) {
+                        actions = `
+                            <div class="match-actions">
+                                <button class="btn small secondary" onclick="viewMatch(${m.id})">View</button>
+                                ${m.status === 'waiting' ? `<button class="btn small warning" onclick="startMatch(${m.id})">Start</button>` : ''}
+                                ${isLive ? `
+                                    <button class="btn small success" onclick="finishMatch(${m.id}, 'ct')">CT wins</button>
+                                    <button class="btn small warning" onclick="finishMatch(${m.id}, 't')">T wins</button>
+                                    <button class="btn small secondary" onclick="finishMatch(${m.id}, 'draw')">Draw</button>
+                                ` : ''}
+                            </div>
+                        `;
+                    } else {
+                        actions = `
+                            <div class="match-actions">
+                                <button class="btn small secondary" onclick="viewMatch(${m.id})">View</button>
+                                <span style="color: #4a5568; font-size: 12px;">Winner: ${m.winner_team ? m.winner_team.toUpperCase() : 'N/A'}</span>
+                            </div>
+                        `;
+                    }
+
+                    return `
+                        <div class="match-card ${m.status}">
+                            <div class="match-header">
+                                <span class="match-id">Match #${m.id}</span>
+                                <span class="badge ${m.status}">${m.status}</span>
+                            </div>
+                            <div class="match-info">
+                                ${m.mode} • ${m.map_name || 'no map'} • ${m.player_count} players • server #${m.server_id || '?'}
+                            </div>
+                            ${actions}
+                        </div>
+                    `;
+                }).join('');
+            } catch (e) { console.error(e); }
+        }
+
+        async function refreshServers() {
+            try {
+                const data = await api('/api/servers');
+                const container = document.getElementById('serversList');
+                if (data.length === 0) {
+                    container.innerHTML = '<div class="empty">No servers</div>';
+                    return;
+                }
+                container.innerHTML = data.map(s => `
+                    <div class="server-card">
+                        <div>
+                            <strong>${s.name}</strong>
+                            <div style="color: #6b7a91; font-size: 12px; margin-top: 3px;">${s.ip}:${s.port} • ${s.region}</div>
+                        </div>
+                        <span class="server-status ${s.status}">${s.status}</span>
+                    </div>
+                `).join('');
+            } catch (e) { console.error(e); }
+        }
+
+        async function startMatch(matchId) {
+            log(`Starting match #${matchId}...`);
+            try {
+                const res = await api(`/api/matches/${matchId}/start`, 'POST', { mapName: 'de_dust2' });
+                if (res.status === 'started') {
+                    log(`✅ Match #${matchId} started`);
+                    refreshMatches();
+                } else {
+                    log(`❌ Failed: ${res.error || res.status}`, true);
+                }
+            } catch (e) { log(`❌ ${e.message}`, true); }
+        }
+
+        async function finishMatch(matchId, winner) {
+            if (!confirm(`Finish match #${matchId} with ${winner.toUpperCase()} winning?`)) return;
+            log(`Finishing match #${matchId} (winner: ${winner})...`);
+            try {
+                const res = await api(`/api/matches/${matchId}/finish`, 'POST', { winner });
+                if (res.status === 'finished') {
+                    log(`✅ Match #${matchId} finished. Winner: ${winner.toUpperCase()}`);
+                    refreshAll();
+                } else {
+                    log(`❌ Failed: ${res.error}`, true);
+                }
+            } catch (e) { log(`❌ ${e.message}`, true); }
+        }
+
+        async function viewMatch(matchId) {
+            try {
+                const match = await api(`/api/matches/${matchId}`);
+                document.getElementById('modalTitle').textContent = `Match #${matchId} — ${match.status}`;
+
+                let html = `
+                    <div style="color: #6b7a91; margin-bottom: 20px;">
+                        Mode: ${match.mode} • Map: ${match.map_name || 'N/A'} • Winner: ${match.winner_team || 'N/A'}
+                    </div>
+                `;
+
+                html += `<div class="team-section">
+                    <div class="team-header team-ct">Counter-Terrorists</div>`;
+
+                if (match.teams.ct.length === 0) {
+                    html += `<div class="empty">No players</div>`;
+                } else {
+                    match.teams.ct.forEach(p => {
+                        const delta = p.elo_after !== null ? p.elo_after - p.elo_before : null;
+                        const deltaStr = delta !== null ? `<span class="${delta >= 0 ? 'elo' : 'elo-negative'}">${delta >= 0 ? '+' : ''}${delta}</span>` : '';
+                        html += `<div class="player-row">
+                            <span>${p.nickname}</span>
+                            <span>ELO: ${p.elo_before} ${deltaStr}</span>
+                        </div>`;
+                    });
+                }
+                html += `</div>`;
+
+                html += `<div class="team-section">
+                    <div class="team-header team-t">Terrorists</div>`;
+
+                if (match.teams.t.length === 0) {
+                    html += `<div class="empty">No players</div>`;
+                } else {
+                    match.teams.t.forEach(p => {
+                        const delta = p.elo_after !== null ? p.elo_after - p.elo_before : null;
+                        const deltaStr = delta !== null ? `<span class="${delta >= 0 ? 'elo' : 'elo-negative'}">${delta >= 0 ? '+' : ''}${delta}</span>` : '';
+                        html += `<div class="player-row">
+                            <span>${p.nickname}</span>
+                            <span>ELO: ${p.elo_before} ${deltaStr}</span>
+                        </div>`;
+                    });
+                }
+                html += `</div>`;
+
+                document.getElementById('modalBody').innerHTML = html;
+                document.getElementById('matchModal').classList.add('active');
+            } catch (e) { log(`❌ ${e.message}`, true); }
+        }
+
+        function closeMatchModal() {
+            document.getElementById('matchModal').classList.remove('active');
+        }
+
+        async function refreshAll() {
+            log('Refreshing...');
+            await checkHealth();
+            await refreshStats();
+            await refreshLeaderboard();
+            await refreshMatches();
+            await refreshServers();
+            log('✅ Refreshed');
+        }
+
+        async function seedPlayers() {
+            log('Adding 20 players...');
+            try {
+                const res = await api('/api/test/seed', 'POST', { count: 20 });
+                log(`✅ Added ${res.count} players`);
+                setTimeout(refreshAll, 1000);
+            } catch (e) { log(`❌ ${e.message}`, true); }
+        }
+
+        async function clearAll() {
+            if (!confirm('Really clear database?')) return;
+            log('Clearing...');
+            try {
+                await api('/api/test/clear', 'POST');
+                log('✅ Cleared');
+                setTimeout(refreshAll, 500);
+            } catch (e) { log(`❌ ${e.message}`, true); }
+        }
+
+        function switchTab(name) {
+            document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+            document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
+            event.target.classList.add('active');
+            document.getElementById('tab-' + name).classList.add('active');
+        }
+
+        setInterval(() => { checkHealth(); refreshStats(); }, 5000);
+        refreshAll();
+        setInterval(refreshLeaderboard, 10000);
+        setInterval(refreshMatches, 5000);
+        setInterval(refreshServers, 10000);
+    </script>
+</body>
+</html>

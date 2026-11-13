@@ -1,0 +1,32 @@
+{
+  "name": "project-clutch",
+  "version": "0.1.0",
+  "description": "Project Clutch - matchmaking platform for CS:GO Legacy",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "nodemon server.js",
+    "seed:blackout-cases": "node scripts/seed-blackout-cases.js"
+  },
+  "keywords": [
+    "csgo",
+    "matchmaking",
+    "esports"
+  ],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "adm-zip": "^0.6.1",
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.3",
+    "express": "^5.1.0",
+    "express-session": "^1.19.0",
+    "multer": "^2.5.0",
+    "pg": "^8.16.3",
+    "rcon-client": "^4.2.5"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.14"
+  }
+}
